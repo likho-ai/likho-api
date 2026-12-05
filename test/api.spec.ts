@@ -1431,6 +1431,19 @@ describe.skipIf(!stackUp)('likho-api', () => {
       return { recording, transcript, workspaceId };
     }
 
+    it('a cancelled re-run leaves a transcribed call done, with its transcript', async () => {
+      const { recording } = await transcribed('rerun.mp3');
+      const { createJob } = await admin.ok(
+        `mutation ($id: String!) { createJob(input: { recordingId: $id }) { id } }`,
+        { id: recording.id },
+      );
+      const { recording: queued } = await admin.ok(GET_RECORDING, { id: recording.id });
+      expect(queued.status).toBe('queued');
+      await admin.ok(`mutation ($id: String!) { cancelJob(id: $id) { status } }`, { id: createJob.id });
+      const { recording: after } = await admin.ok(GET_RECORDING, { id: recording.id });
+      expect(after.status).toBe('done');
+    });
+
     it('a transcribed call gets its insights, and the page watching the call hears so', async () => {
       const { recording, transcript, workspaceId } = await transcribed('insights.mp3');
       expect((await admin.ok(INSIGHTS, { id: recording.id })).insights).toBeNull();

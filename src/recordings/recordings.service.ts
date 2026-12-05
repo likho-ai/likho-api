@@ -604,7 +604,20 @@ export class RecordingsService {
       .set({ status: 'cancelled', finishedAt: new Date() })
       .where(eq(jobs.id, id))
       .returning();
-    await this.setRecordingStatus(job.recordingId, 'ready');
+    // Another job of the recording still at work keeps its status; otherwise back to where it was:
+    // a transcript from an earlier job still counts, so a cancelled re-run leaves the call done.
+    const [other] = await this.db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(eq(jobs.recordingId, job.recordingId), inArray(jobs.status, ['queued', 'running'])))
+      .limit(1);
+    if (!other) {
+      const [recording] = await this.db
+        .select({ latestTranscriptId: recordings.latestTranscriptId })
+        .from(recordings)
+        .where(eq(recordings.id, job.recordingId));
+      await this.setRecordingStatus(job.recordingId, recording?.latestTranscriptId ? 'done' : 'ready');
+    }
     await this.live.publish({
       kind: 'job',
       jobId: id,
