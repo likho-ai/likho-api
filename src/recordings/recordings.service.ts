@@ -467,12 +467,30 @@ export class RecordingsService {
     const stallMax = this.config.JOB_STALL_MAX_MINUTES;
     const tries = this.config.JOB_MAX_ATTEMPTS;
 
-    const stuck = await this.db
-      .select()
+    // A worker that is writing lines is alive: the queue is long, not abandoned. Jobs wait their
+    // turn however long it is (a CPU worker takes minutes a call), and are not asked for again,
+    // which would only send the worker duplicates to drop.
+    const [busy] = await this.db
+      .select({ id: jobs.id })
       .from(jobs)
       .where(
-        and(eq(jobs.status, 'queued'), lt(jobs.lastProgressAt, new Date(now.getTime() - queuedMax * 60_000))),
-      );
+        and(
+          eq(jobs.status, 'running'),
+          gte(jobs.lastProgressAt, new Date(now.getTime() - stallMax * 60_000)),
+        ),
+      )
+      .limit(1);
+    const stuck = busy
+      ? []
+      : await this.db
+          .select()
+          .from(jobs)
+          .where(
+            and(
+              eq(jobs.status, 'queued'),
+              lt(jobs.lastProgressAt, new Date(now.getTime() - queuedMax * 60_000)),
+            ),
+          );
     for (const job of stuck) {
       if (job.asked < 2) {
         const [again] = await this.db
