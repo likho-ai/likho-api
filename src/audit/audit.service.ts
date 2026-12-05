@@ -3,7 +3,7 @@
  * entry; admins read them. Details hold what changed in plain fields, never a secret.
  */
 import { Injectable, Logger } from '@nestjs/common';
-import { and, desc, eq, lt } from 'drizzle-orm';
+import { and, count, desc, eq, gte, ilike, like, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { Principal } from '../auth/auth.service.js';
 import { newId } from '../common/ids.js';
 import { notFound } from '../common/errors.js';
@@ -19,14 +19,25 @@ export interface AuditTarget {
 
 export interface AuditFilter {
   action?: string;
+  /** Actions that start with this, e.g. 'user.' for everything about people. */
+  actionPrefix?: string;
   targetKind?: string;
   targetId?: string;
   actorId?: string;
+  /** Words found in who, what, which thing or the details, case ignored; every word must be found. */
+  query?: string;
+  /** From this moment (inclusive) and before this one (exclusive). */
+  since?: Date;
+  until?: Date;
   after?: string;
   limit?: number;
 }
 
-const PAGE_LIMIT = 200;
+export const PAGE_LIMIT = 200;
+export const DEFAULT_PAGE = 50;
+
+/** A LIKE pattern that matches the text literally: % and _ in what was typed mean themselves. */
+const literal = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 @Injectable()
 export class AuditService {
@@ -77,17 +88,55 @@ export class AuditService {
     return row;
   }
 
+  private conditions(workspaceId: string, filter: AuditFilter): SQL[] {
+    const conditions: SQL[] = [eq(auditLog.workspaceId, workspaceId)];
+    if (filter.action) conditions.push(eq(auditLog.action, filter.action));
+    if (filter.actionPrefix) conditions.push(like(auditLog.action, `${literal(filter.actionPrefix)}%`));
+    if (filter.targetKind) conditions.push(eq(auditLog.targetKind, filter.targetKind));
+    if (filter.targetId) conditions.push(eq(auditLog.targetId, filter.targetId));
+    if (filter.actorId) conditions.push(eq(auditLog.actorId, filter.actorId));
+    if (filter.since) conditions.push(gte(auditLog.createdAt, filter.since));
+    if (filter.until) conditions.push(lt(auditLog.createdAt, filter.until));
+    for (const word of (filter.query ?? '').split(/\s+/).filter(Boolean)) {
+      const pattern = `%${literal(word)}%`;
+      conditions.push(
+        or(
+          ilike(auditLog.actorName, pattern),
+          ilike(auditLog.action, pattern),
+          ilike(auditLog.targetId, pattern),
+          ilike(auditLog.ip, pattern),
+          ilike(sql`${auditLog.details}::text`, pattern),
+        )!,
+      );
+    }
+    return conditions;
+  }
+
+  /**
+   * One numbered page, newest first, with how many entries match in all: the database does the
+   * filtering, counting and cutting, so only the rows on screen leave it.
+   */
+  async page(
+    workspaceId: string,
+    filter: AuditFilter,
+    offset: number,
+    limit: number,
+  ): Promise<{ items: AuditRow[]; total: number }> {
+    const where = and(...this.conditions(workspaceId, filter));
+    const [items, [counted]] = await Promise.all([
+      this.db.select().from(auditLog).where(where).orderBy(desc(auditLog.id)).offset(offset).limit(limit),
+      this.db.select({ n: count() }).from(auditLog).where(where),
+    ]);
+    return { items, total: Number(counted?.n ?? 0) };
+  }
+
   /** Entries of the workspace, newest first. */
   async list(
     workspaceId: string,
     filter: AuditFilter = {},
   ): Promise<{ items: AuditRow[]; hasMore: boolean }> {
-    const limit = Math.min(Math.max(filter.limit ?? 50, 1), PAGE_LIMIT);
-    const conditions = [eq(auditLog.workspaceId, workspaceId)];
-    if (filter.action) conditions.push(eq(auditLog.action, filter.action));
-    if (filter.targetKind) conditions.push(eq(auditLog.targetKind, filter.targetKind));
-    if (filter.targetId) conditions.push(eq(auditLog.targetId, filter.targetId));
-    if (filter.actorId) conditions.push(eq(auditLog.actorId, filter.actorId));
+    const limit = Math.min(Math.max(filter.limit ?? DEFAULT_PAGE, 1), PAGE_LIMIT);
+    const conditions = this.conditions(workspaceId, filter);
     if (filter.after) {
       const cursor = await this.get(workspaceId, filter.after);
       conditions.push(lt(auditLog.id, cursor.id)); // ids sort by time

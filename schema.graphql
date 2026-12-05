@@ -143,9 +143,35 @@ type AuditEntry {
 
 input AuditFilterInput {
   action: String
+
+  """
+  Actions that start with this, e.g. 'user.' for everything about people.
+  """
+  actionPrefix: String
   actorId: String
+
+  """
+  Words found in who, what, which thing, the address or the details; case ignored; all must be found.
+  """
+  query: String
+
+  """From this moment, inclusive."""
+  since: DateTime
   targetId: String
   targetKind: String
+
+  """Before this moment."""
+  until: DateTime
+}
+
+"""
+One numbered page of the audit log, with how many entries match in all.
+"""
+type AuditLogPage {
+  items: [AuditEntry!]!
+  limit: Int!
+  offset: Int!
+  total: Int!
 }
 
 type AuditPage {
@@ -842,6 +868,11 @@ type Query {
 
   """Who changed what, newest first."""
   auditLog(after: String, filter: AuditFilterInput, first: Int): AuditPage!
+
+  """
+  Who changed what, newest first, one numbered page at a time. offset: entries to skip; limit: 1 to 200 (default 50).
+  """
+  auditPage(filter: AuditFilterInput, limit: Int, offset: Int): AuditLogPage!
 
   """Every correction made to a recording’s transcripts, newest first."""
   corrections(recordingId: String!): [Correction!]!

@@ -2196,6 +2196,35 @@ describe.skipIf(!stackUp)('likho-api', () => {
       expect(secondPage.items.map((e: any) => e.id)).toEqual(
         auditLog.items.slice(2, 4).map((e: any) => e.id),
       );
+
+      // Numbered pages: the database filters, counts and cuts.
+      const { auditPage: numbered } = await admin.ok(
+        `{ auditPage(offset: 2, limit: 2) { items { id } total offset limit } }`,
+      );
+      expect(numbered).toEqual({
+        items: auditLog.items.slice(2, 4).map((e: any) => ({ id: e.id })),
+        total: auditLog.items.length,
+        offset: 2,
+        limit: 2,
+      });
+      const { auditPage: people } = await admin.ok(
+        `{ auditPage(filter: { actionPrefix: "user." }, limit: 200) { items { action } total } }`,
+      );
+      expect(people.total).toBe(people.items.length);
+      expect(people.items.every((e: any) => e.action.startsWith('user.'))).toBe(true);
+      expect(people.total).toBe(auditLog.items.filter((e: any) => e.action.startsWith('user.')).length);
+      // Search: who, what or the details, case ignored, every word; % is literal.
+      const { auditPage: found } = await admin.ok(
+        `{ auditPage(filter: { query: "user DISABLED" }) { items { action actorName } total } }`,
+      );
+      expect(found.items.map((e: any) => e.action)).toEqual(['user.disabled']);
+      const { auditPage: none } = await admin.ok(`{ auditPage(filter: { query: "%" }) { total } }`);
+      expect(none.total).toBe(0);
+      const { auditPage: later } = await admin.ok(
+        `{ auditPage(filter: { since: "2999-01-01T00:00:00Z" }) { total } }`,
+      );
+      expect(later.total).toBe(0);
+      expect(await admin.fails(`{ auditPage(limit: 0) { total } }`)).toBe('invalid');
     });
   });
 });
