@@ -421,6 +421,15 @@ type FacetValue {
   value: String!
 }
 
+type GlossaryPage {
+  items: [GlossaryTerm!]!
+  limit: Int!
+  offset: Int!
+
+  """How many terms match the filter, across all pages."""
+  total: Int!
+}
+
 type GlossaryTerm {
   enabled: Boolean!
 
@@ -874,6 +883,11 @@ type Query {
   glossaryCsv: String!
 
   """
+  One page of the glossary, searched and sorted. offset: rows to skip; limit: rows to return, 1 to 100 (default 25).
+  """
+  glossaryPage(filter: VocabularyFilter, limit: Int, offset: Int, sort: VocabularySort): GlossaryPage!
+
+  """
   The workspace’s gold set: recordings whose transcript is the reference.
   """
   goldSet: GoldSet!
@@ -934,6 +948,11 @@ type Query {
   The spellings as CSV: source, target, enabled, applied, last_applied_at.
   """
   spellingsCsv: String!
+
+  """
+  One page of the spellings, searched in both scripts and sorted. offset: rows to skip; limit: rows to return, 1 to 100 (default 25).
+  """
+  spellingsPage(filter: VocabularyFilter, limit: Int, offset: Int, sort: VocabularySort): SpellingPage!
 
   """Whether every service of the platform answers right now."""
   systemStatus: SystemStatus!
@@ -1298,6 +1317,15 @@ input SpellingInput {
   target: String!
 }
 
+type SpellingPage {
+  items: [Spelling!]!
+  limit: Int!
+  offset: Int!
+
+  """How many spellings match the filter, across all pages."""
+  total: Int!
+}
+
 type SystemStatus {
   checkedAt: DateTime!
   services: [ServiceStatus!]!
@@ -1361,6 +1389,36 @@ type User {
   id: String!
   name: String!
   role: Role!
+}
+
+input VocabularyFilter {
+  enabled: Boolean
+
+  """Glossary only: the language of the name."""
+  language: String
+
+  """True: only phrases (several words); false: only single words."""
+  phrase: Boolean
+
+  """
+  Part of the text, in either script, case ignored; several words must all be found.
+  """
+  query: String
+}
+
+"""The order of a vocabulary page."""
+enum VocabularySort {
+  """Alphabetical by the name, or by what was heard."""
+  A_TO_Z
+
+  """Heard or applied most first."""
+  MOST_USED
+
+  """Added most recently first."""
+  NEWEST
+
+  """Heard or applied most recently first; never-used entries last."""
+  RECENT
 }
 
 type Workspace {

@@ -1,8 +1,43 @@
 /** The workspace's glossary and spelling table (kept by likho-language), with how often each was heard. */
-import { Args, Field, InputType, Int, Mutation, ObjectType, Query, Resolver } from '@nestjs/graphql';
+import {
+  Args,
+  Field,
+  InputType,
+  Int,
+  Mutation,
+  ObjectType,
+  Query,
+  Resolver,
+  registerEnumType,
+} from '@nestjs/graphql';
 import { CurrentUser, MinRole } from '../auth/auth.guard.js';
 import type { Principal } from '../auth/auth.service.js';
+import { DEFAULT_LIMIT, MAX_LIMIT, VocabularySort } from './page.js';
 import { VocabularyService } from './vocabulary.service.js';
+
+registerEnumType(VocabularySort, {
+  name: 'VocabularySort',
+  description: 'The order of a vocabulary page.',
+  valuesMap: {
+    MOST_USED: { description: 'Heard or applied most first.' },
+    RECENT: { description: 'Heard or applied most recently first; never-used entries last.' },
+    A_TO_Z: { description: 'Alphabetical by the name, or by what was heard.' },
+    NEWEST: { description: 'Added most recently first.' },
+  },
+});
+
+@InputType()
+export class VocabularyFilter {
+  @Field({
+    nullable: true,
+    description: 'Part of the text, in either script, case ignored; several words must all be found.',
+  })
+  query?: string;
+  @Field({ nullable: true }) enabled?: boolean;
+  @Field({ nullable: true, description: 'True: only phrases (several words); false: only single words.' })
+  phrase?: boolean;
+  @Field({ nullable: true, description: 'Glossary only: the language of the name.' }) language?: string;
+}
 
 @ObjectType()
 export class GlossaryTerm {
@@ -40,6 +75,24 @@ export class Spelling {
 }
 
 @ObjectType()
+export class GlossaryPage {
+  @Field(() => [GlossaryTerm]) items: GlossaryTerm[];
+  @Field(() => Int, { description: 'How many terms match the filter, across all pages.' }) total: number;
+  @Field(() => Int) offset: number;
+  @Field(() => Int) limit: number;
+}
+
+@ObjectType()
+export class SpellingPage {
+  @Field(() => [Spelling]) items: Spelling[];
+  @Field(() => Int, { description: 'How many spellings match the filter, across all pages.' }) total: number;
+  @Field(() => Int) offset: number;
+  @Field(() => Int) limit: number;
+}
+
+const PAGING = `offset: rows to skip; limit: rows to return, 1 to ${MAX_LIMIT} (default ${DEFAULT_LIMIT}).`;
+
+@ObjectType()
 export class ImportResult {
   @Field(() => Int) added: number;
   @Field(() => Int) updated: number;
@@ -69,6 +122,17 @@ export class VocabularyResolver {
   @Query(() => [GlossaryTerm])
   glossary(@CurrentUser() me: Principal): Promise<GlossaryTerm[]> {
     return this.vocabulary.glossary(me);
+  }
+
+  @Query(() => GlossaryPage, { description: `One page of the glossary, searched and sorted. ${PAGING}` })
+  glossaryPage(
+    @CurrentUser() me: Principal,
+    @Args('filter', { type: () => VocabularyFilter, nullable: true }) filter?: VocabularyFilter,
+    @Args('sort', { type: () => VocabularySort, nullable: true }) sort?: VocabularySort,
+    @Args('offset', { type: () => Int, nullable: true }) offset?: number,
+    @Args('limit', { type: () => Int, nullable: true }) limit?: number,
+  ): Promise<GlossaryPage> {
+    return this.vocabulary.glossaryPage(me, { filter, sort, offset, limit });
   }
 
   @Query(() => String, {
@@ -106,6 +170,19 @@ export class VocabularyResolver {
   @Query(() => [Spelling])
   spellings(@CurrentUser() me: Principal): Promise<Spelling[]> {
     return this.vocabulary.spellings(me);
+  }
+
+  @Query(() => SpellingPage, {
+    description: `One page of the spellings, searched in both scripts and sorted. ${PAGING}`,
+  })
+  spellingsPage(
+    @CurrentUser() me: Principal,
+    @Args('filter', { type: () => VocabularyFilter, nullable: true }) filter?: VocabularyFilter,
+    @Args('sort', { type: () => VocabularySort, nullable: true }) sort?: VocabularySort,
+    @Args('offset', { type: () => Int, nullable: true }) offset?: number,
+    @Args('limit', { type: () => Int, nullable: true }) limit?: number,
+  ): Promise<SpellingPage> {
+    return this.vocabulary.spellingsPage(me, { filter, sort, offset, limit });
   }
 
   @Query(() => String, {

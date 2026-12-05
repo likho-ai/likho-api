@@ -1303,6 +1303,33 @@ describe.skipIf(!stackUp)('likho-api', () => {
       expect(spellingsCsv).toContain('कल तक,by tomorrow,true,0,');
     });
 
+    it('pages are searched, filtered and sorted on the server', async () => {
+      await admin.ok(`mutation ($csv: String!) { importSpellingsCsv(csv: $csv) { added } }`, {
+        csv: 'source,target,enabled\nओडर,order,true\nऑर्डर नंबर,order number,true\nजिला,zila,false\n',
+      });
+      const { spellingsPage } = await admin.ok(
+        `{ spellingsPage(filter: { query: "ORDER" }, sort: A_TO_Z, limit: 1) { items { source } total offset limit } }`,
+      );
+      expect(spellingsPage).toEqual({ items: [{ source: 'ऑर्डर नंबर' }], total: 2, offset: 0, limit: 1 });
+      const { spellingsPage: next } = await admin.ok(
+        `{ spellingsPage(filter: { query: "order" }, sort: A_TO_Z, offset: 1, limit: 1) { items { source } total } }`,
+      );
+      expect(next).toEqual({ items: [{ source: 'ओडर' }], total: 2 });
+      const { spellingsPage: off } = await admin.ok(
+        `{ spellingsPage(filter: { enabled: false }) { items { target } total } }`,
+      );
+      expect(off).toEqual({ items: [{ target: 'zila' }], total: 1 });
+
+      await admin.ok(
+        `mutation { upsertGlossaryTerm(input: { term: "हकीम सुलेमान", note: "the company" }) { id } }`,
+      );
+      const { glossaryPage } = await admin.ok(
+        `{ glossaryPage(filter: { query: "company", phrase: true }) { items { term } total limit } }`,
+      );
+      expect(glossaryPage).toEqual({ items: [{ term: 'हकीम सुलेमान' }], total: 1, limit: 25 });
+      expect(await admin.fails(`{ glossaryPage(limit: 500) { total } }`)).toBe('invalid');
+    });
+
     it('the CSV also goes through the REST API with a key', async () => {
       const { createApiKey } = await admin.ok(`mutation { createApiKey(name: "vocabulary script") { key } }`);
       const headers = { authorization: `Bearer ${createApiKey.key}` };
