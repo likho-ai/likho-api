@@ -300,7 +300,13 @@ export class AuthService implements OnModuleInit {
       expiresAt,
     });
     // Tokens that ran out are of no use to anyone: a little housekeeping on every exchange.
-    void this.db.delete(exchangedTokens).where(lt(exchangedTokens.expiresAt, new Date()));
+    // (A query is only sent once something awaits it, so the delete is started with .then.)
+    this.db
+      .delete(exchangedTokens)
+      .where(lt(exchangedTokens.expiresAt, new Date()))
+      .then(undefined, (error: unknown) =>
+        this.log.warn(`could not delete expired tokens: ${String(error)}`),
+      );
     return { token, expiresAt };
   }
 

@@ -14,6 +14,7 @@ import type { Principal } from '../auth/auth.service.js';
 import { Clients, fromRpc } from '../clients/clients.module.js';
 import { invalid } from '../common/errors.js';
 import { formatCsv, parseGlossaryCsv, parseSpellingsCsv } from './csv.js';
+import { pageOf, type Entry, type Page, type VocabularyFilter, type VocabularySort } from './page.js';
 
 export interface GlossaryTerm {
   id: string;
@@ -95,6 +96,35 @@ const spellingFromPb = (s: SpellingPb): Spelling => ({
   examples: s.examples.map(exampleFromPb),
 });
 
+const termEntry = (t: GlossaryTerm): Entry => ({
+  id: t.id,
+  enabled: t.enabled,
+  isPhrase: t.isPhrase,
+  language: t.language,
+  texts: [t.term, t.note],
+  name: t.term,
+  used: t.heard,
+  lastUsedAt: t.lastHeardAt,
+});
+
+const spellingEntry = (s: Spelling): Entry => ({
+  id: s.id,
+  enabled: s.enabled,
+  isPhrase: s.isPhrase,
+  texts: [s.source, s.target],
+  name: s.source,
+  used: s.applied,
+  lastUsedAt: s.lastAppliedAt,
+});
+
+/** How a page is asked for. */
+export interface PageRequest {
+  filter?: VocabularyFilter | null;
+  sort?: VocabularySort | null;
+  offset?: number | null;
+  limit?: number | null;
+}
+
 export const GLOSSARY_COLUMNS = ['term', 'language', 'enabled', 'note', 'heard', 'last_heard_at'];
 export const SPELLING_COLUMNS = ['source', 'target', 'enabled', 'applied', 'last_applied_at'];
 
@@ -120,6 +150,11 @@ export class VocabularyService {
       this.clients.language.listGlossaryTerms({ workspaceId: me.workspaceId }),
     );
     return reply.terms.map(termFromPb);
+  }
+
+  /** One page of the glossary, searched and sorted: the browser gets only these rows and the total. */
+  async glossaryPage(me: Principal, ask: PageRequest): Promise<Page<GlossaryTerm>> {
+    return pageOf(await this.glossary(me), termEntry, ask.filter, ask.sort, ask.offset, ask.limit);
   }
 
   async upsertGlossaryTerm(me: Principal, input: GlossaryTermInput): Promise<GlossaryTerm> {
@@ -186,6 +221,11 @@ export class VocabularyService {
       this.clients.language.listSpellings({ workspaceId: me.workspaceId }),
     );
     return reply.spellings.map(spellingFromPb);
+  }
+
+  /** One page of the spellings, searched in both scripts and sorted. */
+  async spellingsPage(me: Principal, ask: PageRequest): Promise<Page<Spelling>> {
+    return pageOf(await this.spellings(me), spellingEntry, ask.filter, ask.sort, ask.offset, ask.limit);
   }
 
   async upsertSpelling(me: Principal, input: SpellingInput): Promise<Spelling> {

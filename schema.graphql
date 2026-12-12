@@ -7,6 +7,14 @@ enum AnalyticsBucket {
   hour
 }
 
+"""
+One page of the window’s calls, in the order asked for, and how many there are in all.
+"""
+type AnalyticsCallPage {
+  items: [Recording!]!
+  total: Int!
+}
+
 type AnalyticsCount {
   count: Int!
   key: String!
@@ -101,6 +109,29 @@ type AnalyticsRow {
   transcribed: Int!
 }
 
+"""One page of a breakdown, and how many rows there are in all."""
+type AnalyticsRowPage {
+  rows: [AnalyticsRow!]!
+  total: Int!
+}
+
+"""
+The order of a breakdown (key, calls, minutes, analysed, score, negative) or of a list of calls (callTime, name, agent, campaign, minutes, score, sentiment). Values a row or call lacks come last.
+"""
+enum AnalyticsSort {
+  agent
+  analysed
+  callTime
+  calls
+  campaign
+  key
+  minutes
+  name
+  negative
+  score
+  sentiment
+}
+
 type ApiKey {
   createdAt: DateTime!
   id: String!
@@ -143,9 +174,35 @@ type AuditEntry {
 
 input AuditFilterInput {
   action: String
+
+  """
+  Actions that start with this, e.g. 'user.' for everything about people.
+  """
+  actionPrefix: String
   actorId: String
+
+  """
+  Words found in who, what, which thing, the address or the details; case ignored; all must be found.
+  """
+  query: String
+
+  """From this moment, inclusive."""
+  since: DateTime
   targetId: String
   targetKind: String
+
+  """Before this moment."""
+  until: DateTime
+}
+
+"""
+One numbered page of the audit log, with how many entries match in all.
+"""
+type AuditLogPage {
+  items: [AuditEntry!]!
+  limit: Int!
+  offset: Int!
+  total: Int!
 }
 
 type AuditPage {
@@ -419,6 +476,15 @@ type EvaluationItem {
 type FacetValue {
   count: Int!
   value: String!
+}
+
+type GlossaryPage {
+  items: [GlossaryTerm!]!
+  limit: Int!
+  offset: Int!
+
+  """How many terms match the filter, across all pages."""
+  total: Int!
 }
 
 type GlossaryTerm {
@@ -782,6 +848,11 @@ type Mutation {
   setDefaultSpeechModel(id: String!): SpeechModel!
 
   """
+  Sets facts about a recording after upload (campaign, agent, disposition, callTime, ...). Each given attribute is set; an empty value removes it; the others stay.
+  """
+  setRecordingAttributes(attributes: [AttributeInput!]!, id: String!): Recording!
+
+  """
   Changes what a person may do. You cannot take your own admin role away.
   """
   setUserRole(role: Role!, userId: String!): User!
@@ -821,6 +892,37 @@ type Query {
   analyticsBreakdown(by: AnalyticsDimension!, facts: AnalyticsFacts, limit: Int, since: DateTime!, until: DateTime!): [AnalyticsRow!]!
 
   """
+  One page of a breakdown, sorted on the server (most calls first unless sort says otherwise), with the total for paging.
+  """
+  analyticsBreakdownPage(
+    ascending: Boolean
+    by: AnalyticsDimension!
+    facts: AnalyticsFacts
+
+    """1 to 500; 50 when left out."""
+    first: Int
+    offset: Int
+    since: DateTime!
+    sort: AnalyticsSort
+    until: DateTime!
+  ): AnalyticsRowPage!
+
+  """
+  One page of the calls made in the window, sorted on the server (newest first unless sort says otherwise), with the total for paging.
+  """
+  analyticsCalls(
+    ascending: Boolean
+    facts: AnalyticsFacts
+
+    """1 to 100; 50 when left out."""
+    first: Int
+    offset: Int
+    since: DateTime!
+    sort: AnalyticsSort
+    until: DateTime!
+  ): AnalyticsCallPage!
+
+  """
   What happened to the calls made between since (included) and until (not): how many, transcribed, minutes, speed, analysed, score, moods and languages.
   """
   analyticsOverview(facts: AnalyticsFacts, since: DateTime!, until: DateTime!): AnalyticsOverview!
@@ -833,6 +935,11 @@ type Query {
 
   """Who changed what, newest first."""
   auditLog(after: String, filter: AuditFilterInput, first: Int): AuditPage!
+
+  """
+  Who changed what, newest first, one numbered page at a time. offset: entries to skip; limit: 1 to 200 (default 50).
+  """
+  auditPage(filter: AuditFilterInput, limit: Int, offset: Int): AuditLogPage!
 
   """Every correction made to a recording’s transcripts, newest first."""
   corrections(recordingId: String!): [Correction!]!
@@ -872,6 +979,11 @@ type Query {
   The glossary as CSV: term, language, enabled, note, heard, last_heard_at.
   """
   glossaryCsv: String!
+
+  """
+  One page of the glossary, searched and sorted. offset: rows to skip; limit: rows to return, 1 to 100 (default 25).
+  """
+  glossaryPage(filter: VocabularyFilter, limit: Int, offset: Int, sort: VocabularySort): GlossaryPage!
 
   """
   The workspace’s gold set: recordings whose transcript is the reference.
@@ -934,6 +1046,11 @@ type Query {
   The spellings as CSV: source, target, enabled, applied, last_applied_at.
   """
   spellingsCsv: String!
+
+  """
+  One page of the spellings, searched in both scripts and sorted. offset: rows to skip; limit: rows to return, 1 to 100 (default 25).
+  """
+  spellingsPage(filter: VocabularyFilter, limit: Int, offset: Int, sort: VocabularySort): SpellingPage!
 
   """Whether every service of the platform answers right now."""
   systemStatus: SystemStatus!
@@ -1298,6 +1415,15 @@ input SpellingInput {
   target: String!
 }
 
+type SpellingPage {
+  items: [Spelling!]!
+  limit: Int!
+  offset: Int!
+
+  """How many spellings match the filter, across all pages."""
+  total: Int!
+}
+
 type SystemStatus {
   checkedAt: DateTime!
   services: [ServiceStatus!]!
@@ -1361,6 +1487,36 @@ type User {
   id: String!
   name: String!
   role: Role!
+}
+
+input VocabularyFilter {
+  enabled: Boolean
+
+  """Glossary only: the language of the name."""
+  language: String
+
+  """True: only phrases (several words); false: only single words."""
+  phrase: Boolean
+
+  """
+  Part of the text, in either script, case ignored; several words must all be found.
+  """
+  query: String
+}
+
+"""The order of a vocabulary page."""
+enum VocabularySort {
+  """Alphabetical by the name, or by what was heard."""
+  A_TO_Z
+
+  """Heard or applied most first."""
+  MOST_USED
+
+  """Added most recently first."""
+  NEWEST
+
+  """Heard or applied most recently first; never-used entries last."""
+  RECENT
 }
 
 type Workspace {

@@ -31,6 +31,12 @@ const schema = z.object({
   /** Which connector answers import requests by default ('ameyo'). Empty = imports are off. */
   IMPORT_SOURCE: z.string().default('ameyo'),
   RPC_TIMEOUT_SECONDS: seconds.default(10),
+  /**
+   * How long an analysis asked for now may take. A local model on a CPU needs minutes, so the
+   * request answers after INSIGHTS_WAIT_SECONDS and the analysis goes on and is stored.
+   */
+  INSIGHTS_ANALYSE_TIMEOUT_SECONDS: seconds.default(1800),
+  INSIGHTS_WAIT_SECONDS: seconds.default(20),
 
   /** The address browsers use. Cookies are marked Secure when it is https. */
   PUBLIC_ORIGIN: z.string().default('http://localhost:8080'),

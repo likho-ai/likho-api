@@ -2,7 +2,7 @@
  * The REST API for scripts and connectors, with an API key. The same operations as GraphQL,
  * for callers that do not want a GraphQL client. Documented at /api/docs (OpenAPI).
  */
-import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import {
   IsBoolean,
@@ -64,6 +64,15 @@ export class RequestUploadDto {
   @IsOptional()
   @IsObject()
   attributes?: Record<string, string>;
+}
+
+export class SetAttributesDto {
+  @ApiProperty({
+    description: 'The facts to set; an empty value removes one; attributes not named stay.',
+    example: { campaign: 'sales_inbound', agent: 'agent-12', disposition: 'Transfer to Sales' },
+  })
+  @IsObject()
+  attributes: Record<string, string>;
 }
 
 export class CorrectSegmentDto {
@@ -263,6 +272,25 @@ export class RecordingsController {
     return { deleted: true };
   }
 
+  @Patch(':id/attributes')
+  @MinRole('member')
+  @ApiOperation({
+    summary: 'Set facts about a recording after upload (campaign, agent, disposition, callTime, ...)',
+  })
+  async setAttributes(@CurrentUser() me: Principal, @Param('id') id: string, @Body() body: SetAttributesDto) {
+    const changes = Object.fromEntries(
+      Object.entries(body.attributes ?? {}).map(([key, value]) => [key, value == null ? '' : String(value)]),
+    );
+    const recording = await this.recordings.setAttributes(me.workspaceId, id, changes);
+    await this.audit.record(
+      me,
+      'recording.attributes_set',
+      { kind: 'recording', id },
+      { keys: Object.keys(changes) },
+    );
+    return recordingJson(recording);
+  }
+
   @Get(':id/audio')
   @ApiOperation({ summary: 'A short-lived link to the audio a browser plays' })
   async audio(@CurrentUser() me: Principal, @Param('id') id: string) {
@@ -299,6 +327,7 @@ export class RecordingsController {
       throw invalid('Correct the latest version of the transcript.');
     const text = body.text.trim();
     if (!text) throw invalid('The corrected line is empty.');
+    if (text.length > 2000) throw invalid('The corrected line is too long.');
     let reply;
     try {
       reply = await this.clients.transcription.correctSegment({

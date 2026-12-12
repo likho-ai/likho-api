@@ -7,6 +7,7 @@ import { Transcript, transcriptFromPb } from '../transcripts/transcripts.graphql
 import { invalid } from '../common/errors.js';
 import {
   Attribute,
+  AttributeInput,
   attributeList,
   CreateJobInput,
   FacetValue,
@@ -110,6 +111,28 @@ export class RecordingsResolver {
       );
     }
     return ticket;
+  }
+
+  @MinRole('member')
+  @Mutation(() => Recording, {
+    description:
+      'Sets facts about a recording after upload (campaign, agent, disposition, callTime, ...). ' +
+      'Each given attribute is set; an empty value removes it; the others stay.',
+  })
+  async setRecordingAttributes(
+    @CurrentUser() me: Principal,
+    @Args('id') id: string,
+    @Args('attributes', { type: () => [AttributeInput] }) attributes: AttributeInput[],
+  ): Promise<RecordingRow> {
+    const changes = Object.fromEntries(attributes.map((a) => [a.key, a.value ?? '']));
+    const recording = await this.service.setAttributes(me.workspaceId, id, changes);
+    await this.audit.record(
+      me,
+      'recording.attributes_set',
+      { kind: 'recording', id },
+      { keys: Object.keys(changes) },
+    );
+    return recording;
   }
 
   @MinRole('member')
