@@ -2,7 +2,7 @@
  * The whole service: GraphQL for browsers, REST for scripts, events from the other services,
  * live updates. Runs against the local stack; see harness.ts.
  */
-import { Bucket, Dimension, Metric } from '@likho-ai/contracts/analytics/v1/analytics_pb';
+import { Bucket, Dimension, Metric, SortBy } from '@likho-ai/contracts/analytics/v1/analytics_pb';
 import { newId } from '../src/common/ids.js';
 import { Browser, Harness, readEvents, requireStack, start, until } from './harness.js';
 
@@ -789,6 +789,46 @@ describe.skipIf(!stackUp)('likho-api', () => {
       await admin.ok(`mutation ($id: String!) { cancelJob(id: $id) { status } }`, { id: createJob.id });
     });
 
+    it('a job waiting behind a busy worker waits its turn, however long the queue', async () => {
+      const first = await readyRecording(admin, 'first.mp3', 'ready');
+      const second = await readyRecording(admin, 'second.mp3', 'ready');
+      const { createJob: working } = await admin.ok(
+        `mutation ($id: String!) { createJob(input: { recordingId: $id }) { id } }`,
+        { id: first.id },
+      );
+      const { createJob: waiting } = await admin.ok(
+        `mutation ($id: String!) { createJob(input: { recordingId: $id }) { id } }`,
+        { id: second.id },
+      );
+      await h.publish('likho.transcription.started', 'likho.transcription.started.v1', {
+        job_id: working.id,
+        recording_id: first.id,
+        workspace_id: h.media.uploads.at(-1)!.workspaceId,
+        attempt: 1,
+      });
+      await until(async () => {
+        const { job } = await admin.ok(JOB, { id: working.id });
+        return job.status === 'running' ? job : null;
+      }, 'the first job to be running');
+      await age(waiting.id); // queued long ago, but the worker is busy with the first call
+      const before = h.published('likho.transcription.requested').filter((e) => e.data.job_id === waiting.id);
+      expect(await sweep()).toEqual({ requeued: 0, failed: 0 });
+      expect(
+        h.published('likho.transcription.requested').filter((e) => e.data.job_id === waiting.id),
+      ).toEqual(before); // not asked for again: the worker would only drop the duplicate
+      const { job } = await admin.ok(JOB, { id: waiting.id });
+      expect(job.status).toBe('queued');
+
+      // The worker goes quiet: now the waiting job is asked for again.
+      await age(working.id, 'running');
+      const swept = await sweep();
+      expect(swept.requeued).toBeGreaterThanOrEqual(1);
+      for (const id of [working.id, waiting.id])
+        await admin
+          .ok(`mutation ($id: String!) { cancelJob(id: $id) { status } }`, { id })
+          .catch(() => undefined);
+    });
+
     it('a job whose worker went quiet is stopped, failed and tried once more', async () => {
       const recording = await readyRecording(admin, 'stall.mp3', 'ready');
       const { createJob } = await admin.ok(
@@ -878,7 +918,7 @@ describe.skipIf(!stackUp)('likho-api', () => {
       const text = await response.text();
       expect(text).toMatch(/likho_jobs\{[^}]*status="failed"[^}]*\} [1-9]/);
       expect(text).toMatch(/likho_jobs_finished_total\{[^}]*status="failed"[^}]*\} [1-9]/);
-      expect(text).toMatch(/likho_job_sweeps_total\{[^}]*outcome="requeued"[^}]*\} 4/);
+      expect(text).toMatch(/likho_job_sweeps_total\{[^}]*outcome="requeued"[^}]*\} [1-9]/);
       expect(text).toContain('likho_jobs_queue_oldest_seconds');
       expect(text).toMatch(/likho_events_handled_total\{[^}]*outcome="ok"/);
     });
@@ -1303,6 +1343,33 @@ describe.skipIf(!stackUp)('likho-api', () => {
       expect(spellingsCsv).toContain('कल तक,by tomorrow,true,0,');
     });
 
+    it('pages are searched, filtered and sorted on the server', async () => {
+      await admin.ok(`mutation ($csv: String!) { importSpellingsCsv(csv: $csv) { added } }`, {
+        csv: 'source,target,enabled\nओडर,order,true\nऑर्डर नंबर,order number,true\nजिला,zila,false\n',
+      });
+      const { spellingsPage } = await admin.ok(
+        `{ spellingsPage(filter: { query: "ORDER" }, sort: A_TO_Z, limit: 1) { items { source } total offset limit } }`,
+      );
+      expect(spellingsPage).toEqual({ items: [{ source: 'ऑर्डर नंबर' }], total: 2, offset: 0, limit: 1 });
+      const { spellingsPage: next } = await admin.ok(
+        `{ spellingsPage(filter: { query: "order" }, sort: A_TO_Z, offset: 1, limit: 1) { items { source } total } }`,
+      );
+      expect(next).toEqual({ items: [{ source: 'ओडर' }], total: 2 });
+      const { spellingsPage: off } = await admin.ok(
+        `{ spellingsPage(filter: { enabled: false }) { items { target } total } }`,
+      );
+      expect(off).toEqual({ items: [{ target: 'zila' }], total: 1 });
+
+      await admin.ok(
+        `mutation { upsertGlossaryTerm(input: { term: "हकीम सुलेमान", note: "the company" }) { id } }`,
+      );
+      const { glossaryPage } = await admin.ok(
+        `{ glossaryPage(filter: { query: "company", phrase: true }) { items { term } total limit } }`,
+      );
+      expect(glossaryPage).toEqual({ items: [{ term: 'हकीम सुलेमान' }], total: 1, limit: 25 });
+      expect(await admin.fails(`{ glossaryPage(limit: 500) { total } }`)).toBe('invalid');
+    });
+
     it('the CSV also goes through the REST API with a key', async () => {
       const { createApiKey } = await admin.ok(`mutation { createApiKey(name: "vocabulary script") { key } }`);
       const headers = { authorization: `Bearer ${createApiKey.key}` };
@@ -1363,6 +1430,19 @@ describe.skipIf(!stackUp)('likho-api', () => {
       }, `the transcript of ${name}`);
       return { recording, transcript, workspaceId };
     }
+
+    it('a cancelled re-run leaves a transcribed call done, with its transcript', async () => {
+      const { recording } = await transcribed('rerun.mp3');
+      const { createJob } = await admin.ok(
+        `mutation ($id: String!) { createJob(input: { recordingId: $id }) { id } }`,
+        { id: recording.id },
+      );
+      const { recording: queued } = await admin.ok(GET_RECORDING, { id: recording.id });
+      expect(queued.status).toBe('queued');
+      await admin.ok(`mutation ($id: String!) { cancelJob(id: $id) { status } }`, { id: createJob.id });
+      const { recording: after } = await admin.ok(GET_RECORDING, { id: recording.id });
+      expect(after.status).toBe('done');
+    });
 
     it('a transcribed call gets its insights, and the page watching the call hears so', async () => {
       const { recording, transcript, workspaceId } = await transcribed('insights.mp3');
@@ -2025,6 +2105,71 @@ describe.skipIf(!stackUp)('likho-api', () => {
       });
       expect(h.analytics.asked.at(-1)).toMatchObject({ method: 'breakdown', by: Dimension.AGENT, limit: 10 });
 
+      // A page of a breakdown, sorted there: the order, the page and the total go through.
+      const { analyticsBreakdownPage } = await admin.ok(
+        `query ($since: DateTime!, $until: DateTime!) {
+          analyticsBreakdownPage(by: campaign, since: $since, until: $until, sort: score, ascending: true, first: 2, offset: 4) {
+            total rows { key calls }
+          }
+        }`,
+        { since, until },
+      );
+      expect(analyticsBreakdownPage).toEqual({
+        total: 2,
+        rows: [
+          { key: 'asha', calls: 7 },
+          { key: 'ravi', calls: 5 },
+        ],
+      });
+      expect(h.analytics.asked.at(-1)).toMatchObject({
+        method: 'breakdown',
+        by: Dimension.CAMPAIGN,
+        limit: 2,
+        offset: 4,
+        sort: SortBy.SCORE,
+        ascending: true,
+      });
+      expect(
+        await admin.fails(
+          `query { analyticsBreakdownPage(by: agent, since: "${since}", until: "${until}", first: 501) { total } }`,
+        ),
+      ).toBe('invalid');
+
+      // A page of the calls: the recordings analytics names, in its order; one this workspace
+      // does not have is left out, and the total is analytics' own.
+      const { requestUpload: one } = await admin.ok(REQUEST_UPLOAD, {
+        input: { originalName: 'paged-one.mp3', sizeBytes: 10 },
+      });
+      const { requestUpload: two } = await admin.ok(REQUEST_UPLOAD, {
+        input: { originalName: 'paged-two.mp3', sizeBytes: 11 },
+      });
+      h.analytics.callIds = [two.recording.id, 'rec_elsewhere', one.recording.id];
+      h.analytics.callTotal = 30;
+      const { analyticsCalls } = await admin.ok(
+        `query ($since: DateTime!, $until: DateTime!) {
+          analyticsCalls(since: $since, until: $until, facts: { agent: "asha" }, sort: sentiment, first: 3, offset: 3) {
+            total items { id originalName }
+          }
+        }`,
+        { since, until },
+      );
+      expect(analyticsCalls).toEqual({
+        total: 30,
+        items: [
+          { id: two.recording.id, originalName: 'paged-two.mp3' },
+          { id: one.recording.id, originalName: 'paged-one.mp3' },
+        ],
+      });
+      expect(h.analytics.asked.at(-1)).toMatchObject({
+        method: 'calls',
+        facts: { agent: 'asha' },
+        limit: 3,
+        offset: 3,
+        sort: SortBy.SENTIMENT,
+        ascending: false,
+      });
+      h.analytics.callIds = [];
+
       // A window that ends before it starts is refused here, not there.
       expect(
         await admin.fails(
@@ -2169,6 +2314,35 @@ describe.skipIf(!stackUp)('likho-api', () => {
       expect(secondPage.items.map((e: any) => e.id)).toEqual(
         auditLog.items.slice(2, 4).map((e: any) => e.id),
       );
+
+      // Numbered pages: the database filters, counts and cuts.
+      const { auditPage: numbered } = await admin.ok(
+        `{ auditPage(offset: 2, limit: 2) { items { id } total offset limit } }`,
+      );
+      expect(numbered).toEqual({
+        items: auditLog.items.slice(2, 4).map((e: any) => ({ id: e.id })),
+        total: auditLog.items.length,
+        offset: 2,
+        limit: 2,
+      });
+      const { auditPage: people } = await admin.ok(
+        `{ auditPage(filter: { actionPrefix: "user." }, limit: 200) { items { action } total } }`,
+      );
+      expect(people.total).toBe(people.items.length);
+      expect(people.items.every((e: any) => e.action.startsWith('user.'))).toBe(true);
+      expect(people.total).toBe(auditLog.items.filter((e: any) => e.action.startsWith('user.')).length);
+      // Search: who, what or the details, case ignored, every word; % is literal.
+      const { auditPage: found } = await admin.ok(
+        `{ auditPage(filter: { query: "user DISABLED" }) { items { action actorName } total } }`,
+      );
+      expect(found.items.map((e: any) => e.action)).toEqual(['user.disabled']);
+      const { auditPage: none } = await admin.ok(`{ auditPage(filter: { query: "%" }) { total } }`);
+      expect(none.total).toBe(0);
+      const { auditPage: later } = await admin.ok(
+        `{ auditPage(filter: { since: "2999-01-01T00:00:00Z" }) { total } }`,
+      );
+      expect(later.total).toBe(0);
+      expect(await admin.fails(`{ auditPage(limit: 0) { total } }`)).toBe('invalid');
     });
   });
 });

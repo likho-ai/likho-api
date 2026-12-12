@@ -80,9 +80,9 @@ export class EventsConsumer implements OnModuleInit {
       stream: 'LIKHO',
       durable: 'transcription-failed',
       subject: 'likho.transcription.failed',
-      handler: this.once((data) =>
-        this.recordings.onJobFailed(data.job_id, String(data.code), String(data.message ?? '')),
-      ),
+      handler: this.once(async (data) => {
+        await this.recordings.onJobFailed(data.job_id, String(data.code), String(data.message ?? ''));
+      }),
     });
     await this.bus.consume({
       stream: 'LIKHO',

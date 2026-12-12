@@ -6,7 +6,8 @@ import type {
   Point as PointPb,
   Row as RowPb,
 } from '@likho-ai/contracts/analytics/v1/analytics_pb';
-import { Bucket, Dimension, Metric } from '@likho-ai/contracts/analytics/v1/analytics_pb';
+import { Bucket, Dimension, Metric, SortBy } from '@likho-ai/contracts/analytics/v1/analytics_pb';
+import { Recording } from '../recordings/recordings.graphql.js';
 
 export const AnalyticsMetricEnum = {
   calls: 'calls',
@@ -38,6 +39,40 @@ export const AnalyticsDimensionEnum = {
 } as const;
 registerEnumType(AnalyticsDimensionEnum, { name: 'AnalyticsDimension' });
 export type AnalyticsDimension = keyof typeof AnalyticsDimensionEnum;
+
+export const AnalyticsSortEnum = {
+  key: 'key',
+  calls: 'calls',
+  minutes: 'minutes',
+  analysed: 'analysed',
+  score: 'score',
+  negative: 'negative',
+  callTime: 'callTime',
+  name: 'name',
+  agent: 'agent',
+  campaign: 'campaign',
+  sentiment: 'sentiment',
+} as const;
+registerEnumType(AnalyticsSortEnum, {
+  name: 'AnalyticsSort',
+  description:
+    'The order of a breakdown (key, calls, minutes, analysed, score, negative) or of a list of calls (callTime, name, agent, campaign, minutes, score, sentiment). Values a row or call lacks come last.',
+});
+export type AnalyticsSort = keyof typeof AnalyticsSortEnum;
+
+export const SORTS: Record<AnalyticsSort, SortBy> = {
+  key: SortBy.KEY,
+  calls: SortBy.CALLS,
+  minutes: SortBy.MINUTES,
+  analysed: SortBy.ANALYSED,
+  score: SortBy.SCORE,
+  negative: SortBy.NEGATIVE,
+  callTime: SortBy.CALL_TIME,
+  name: SortBy.NAME,
+  agent: SortBy.AGENT,
+  campaign: SortBy.CAMPAIGN,
+  sentiment: SortBy.SENTIMENT,
+};
 
 export const METRICS: Record<AnalyticsMetric, Metric> = {
   calls: Metric.CALLS,
@@ -106,6 +141,20 @@ export class AnalyticsRow {
   @Field(() => Float, { description: 'The mean score of the analysed calls, 0 to 1; 0 when none.' })
   score: number;
   @Field(() => Int, { description: 'Analysed calls in a negative mood.' }) negative: number;
+}
+
+@ObjectType({ description: 'One page of a breakdown, and how many rows there are in all.' })
+export class AnalyticsRowPage {
+  @Field(() => [AnalyticsRow]) rows: AnalyticsRow[];
+  @Field(() => Int) total: number;
+}
+
+@ObjectType({
+  description: 'One page of the window’s calls, in the order asked for, and how many there are in all.',
+})
+export class AnalyticsCallPage {
+  @Field(() => [Recording]) items: Recording[];
+  @Field(() => Int) total: number;
 }
 
 const counts = (items: CountPb[]): AnalyticsCount[] =>

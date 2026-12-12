@@ -43,6 +43,17 @@ export class TranscriptsResolver {
     return transcript;
   }
 
+  /**
+   * Only the latest version is changed: a change to an older one (a page left open) would become
+   * the latest and drop every correction made since. The REST route has the same rule.
+   */
+  private async latestOnly(me: Principal, recordingId: string, transcriptId: string): Promise<void> {
+    const recording = await this.recordings.get(me.workspaceId, recordingId);
+    if (recording.latestTranscriptId !== transcriptId) {
+      throw invalid('Correct the latest version of the transcript: reload the page to see it.');
+    }
+  }
+
   @Query(() => Transcript, { description: 'One transcript with every line, both layers.' })
   async transcript(@CurrentUser() me: Principal, @Args('id') id: string): Promise<Transcript> {
     return this.checked(me, id);
@@ -75,6 +86,7 @@ export class TranscriptsResolver {
   ): Promise<Transcript> {
     const existing = await this.checked(me, transcriptId);
     if (me.kind === 'api_key') throw forbidden('An API key cannot change transcripts.');
+    await this.latestOnly(me, existing.recordingId, transcriptId);
     let rebuilt: Transcript;
     try {
       const reply = await this.clients.transcription.retransliterate({ transcriptId });
@@ -108,6 +120,7 @@ export class TranscriptsResolver {
   ): Promise<Transcript> {
     const existing = await this.checked(me, input.transcriptId);
     if (me.kind === 'api_key') throw forbidden('An API key cannot change transcripts.');
+    await this.latestOnly(me, existing.recordingId, input.transcriptId);
     const text = input.text.trim();
     if (!text) throw invalid('The corrected line is empty.');
     if (text.length > 2000) throw invalid('The corrected line is too long.');

@@ -12,6 +12,7 @@ import {
   type Bucket,
   type Dimension,
   type Metric,
+  type SortBy,
 } from '@likho-ai/contracts/analytics/v1/analytics_pb';
 import { DialerService } from '@likho-ai/contracts/dialer/v1/dialer_pb';
 import { InsightsSchema, InsightsService } from '@likho-ai/contracts/insights/v1/insights_pb';
@@ -605,8 +606,11 @@ export class FakeMl {
 
 /** likho-analytics: canned numbers, and a record of what it was asked. */
 export class FakeAnalytics {
+  /** What ListCalls answers: these recordings, and this total. */
+  callIds: string[] = [];
+  callTotal = 0;
   asked: {
-    method: 'overview' | 'timeseries' | 'breakdown';
+    method: 'overview' | 'timeseries' | 'breakdown' | 'calls';
     workspaceId: string;
     since?: Date;
     until?: Date;
@@ -615,11 +619,14 @@ export class FakeAnalytics {
     bucket?: Bucket;
     by?: Dimension;
     limit?: number;
+    offset?: number;
+    sort?: SortBy;
+    ascending?: boolean;
   }[] = [];
 
   routes(router: ConnectRouter) {
     const seen = (
-      method: 'overview' | 'timeseries' | 'breakdown',
+      method: 'overview' | 'timeseries' | 'breakdown' | 'calls',
       req: {
         workspaceId: string;
         window?: { since?: { seconds: bigint; nanos: number }; until?: { seconds: bigint; nanos: number } };
@@ -673,8 +680,15 @@ export class FakeAnalytics {
         };
       },
       getBreakdown: (req) => {
-        seen('breakdown', req, { by: req.by, limit: req.limit });
+        seen('breakdown', req, {
+          by: req.by,
+          limit: req.limit,
+          offset: req.offset,
+          sort: req.sort,
+          ascending: req.ascending,
+        });
         return {
+          total: 2n,
           rows: [
             { key: 'asha', calls: 7n, transcribed: 7n, minutes: 15, analysed: 3n, score: 0.8, negative: 1n },
             {
@@ -688,6 +702,15 @@ export class FakeAnalytics {
             },
           ],
         };
+      },
+      listCalls: (req) => {
+        seen('calls', req, {
+          limit: req.limit,
+          offset: req.offset,
+          sort: req.sort,
+          ascending: req.ascending,
+        });
+        return { recordingIds: this.callIds, total: BigInt(this.callTotal) };
       },
     });
   }

@@ -195,6 +195,41 @@ export class RecordingsService {
     };
   }
 
+  /**
+   * Sets facts about a recording after it was uploaded (campaign, agent, disposition, callTime,
+   * ...): each given attribute is set, an empty value removes it, the others stay. The call time
+   * follows callTime, and likho-search and likho-analytics hear about the change.
+   */
+  async setAttributes(
+    workspaceId: string,
+    id: string,
+    changes: Record<string, string>,
+  ): Promise<RecordingRow> {
+    for (const key of Object.keys(changes)) {
+      if (!ATTRIBUTE_KEY.test(key)) throw invalid(`Attribute names are letters, digits and _: ${key}`);
+    }
+    const where = and(eq(recordings.id, id), eq(recordings.workspaceId, workspaceId));
+    // Read, merge and write under the row's lock: two changes at once (a connector, a script) both stay.
+    const recording = await this.db.transaction(async (tx) => {
+      const [current] = await tx.select().from(recordings).where(where).for('update');
+      if (!current) throw notFound('The recording');
+      const merged: Record<string, string> = { ...current.attributes };
+      for (const [key, value] of Object.entries(changes)) {
+        if (value.trim()) merged[key] = value;
+        else delete merged[key];
+      }
+      const attributes = cleanAttributes(merged);
+      const [updated] = await tx
+        .update(recordings)
+        .set({ attributes, callTime: callTimeOf(attributes, current.createdAt), updatedAt: new Date() })
+        .where(where)
+        .returning();
+      return updated!;
+    });
+    await this.publishUpdated(recording);
+    return recording;
+  }
+
   /** Tells likho-search (and whoever else listens) what is known about a recording. */
   private async publishUpdated(recording: RecordingRow): Promise<void> {
     await this.bus.publish(
@@ -467,12 +502,30 @@ export class RecordingsService {
     const stallMax = this.config.JOB_STALL_MAX_MINUTES;
     const tries = this.config.JOB_MAX_ATTEMPTS;
 
-    const stuck = await this.db
-      .select()
+    // A worker that is writing lines is alive: the queue is long, not abandoned. Jobs wait their
+    // turn however long it is (a CPU worker takes minutes a call), and are not asked for again,
+    // which would only send the worker duplicates to drop.
+    const [busy] = await this.db
+      .select({ id: jobs.id })
       .from(jobs)
       .where(
-        and(eq(jobs.status, 'queued'), lt(jobs.lastProgressAt, new Date(now.getTime() - queuedMax * 60_000))),
-      );
+        and(
+          eq(jobs.status, 'running'),
+          gte(jobs.lastProgressAt, new Date(now.getTime() - stallMax * 60_000)),
+        ),
+      )
+      .limit(1);
+    const stuck = busy
+      ? []
+      : await this.db
+          .select()
+          .from(jobs)
+          .where(
+            and(
+              eq(jobs.status, 'queued'),
+              lt(jobs.lastProgressAt, new Date(now.getTime() - queuedMax * 60_000)),
+            ),
+          );
     for (const job of stuck) {
       if (job.asked < 2) {
         const [again] = await this.db
@@ -488,7 +541,14 @@ export class RecordingsService {
         this.metrics.sweeps.add(1, { outcome: 'requeued' });
         done.requeued++;
       } else {
-        await this.onJobFailed(job.id, 'no_worker', `No worker took the job in ${queuedMax} minutes, twice.`);
+        if (
+          !(await this.onJobFailed(
+            job.id,
+            'no_worker',
+            `No worker took the job in ${queuedMax} minutes, twice.`,
+          ))
+        )
+          continue;
         this.metrics.sweeps.add(1, { outcome: 'failed' });
         done.failed++;
       }
@@ -506,7 +566,9 @@ export class RecordingsService {
       } catch {
         /* the worker may be gone; that is the point */
       }
-      await this.onJobFailed(job.id, 'stalled', `No progress for ${stallMax} minutes.`);
+      // Only the instance that failed the job queues the next try: two sweeps at once must not
+      // transcribe the call twice.
+      if (!(await this.onJobFailed(job.id, 'stalled', `No progress for ${stallMax} minutes.`))) continue;
       this.metrics.sweeps.add(1, { outcome: 'failed' });
       done.failed++;
       if (job.attempt < tries) {
@@ -581,12 +643,27 @@ export class RecordingsService {
     } catch (error) {
       this.log.warn(`could not ask the worker to stop job ${id}: ${String(error)}`);
     }
+    // Only a job still at work is cancelled: one that finished meanwhile keeps its outcome.
     const [updated] = await this.db
       .update(jobs)
       .set({ status: 'cancelled', finishedAt: new Date() })
-      .where(eq(jobs.id, id))
+      .where(and(eq(jobs.id, id), inArray(jobs.status, ['queued', 'running'])))
       .returning();
-    await this.setRecordingStatus(job.recordingId, 'ready');
+    if (!updated) return this.getJob(workspaceId, id);
+    // Another job of the recording still at work keeps its status; otherwise back to where it was:
+    // a transcript from an earlier job still counts, so a cancelled re-run leaves the call done.
+    const [other] = await this.db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(eq(jobs.recordingId, job.recordingId), inArray(jobs.status, ['queued', 'running'])))
+      .limit(1);
+    if (!other) {
+      const [recording] = await this.db
+        .select({ latestTranscriptId: recordings.latestTranscriptId })
+        .from(recordings)
+        .where(eq(recordings.id, job.recordingId));
+      await this.setRecordingStatus(job.recordingId, recording?.latestTranscriptId ? 'done' : 'ready');
+    }
     await this.live.publish({
       kind: 'job',
       jobId: id,
@@ -754,7 +831,8 @@ export class RecordingsService {
     });
   }
 
-  async onJobFailed(jobId: string, code: string, message: string): Promise<void> {
+  /** Fails or cancels a job still queued or running; false when it had already finished (another instance did it). */
+  async onJobFailed(jobId: string, code: string, message: string): Promise<boolean> {
     const status = code === 'cancelled' ? 'cancelled' : 'failed';
     const outcome = await this.db.transaction(async (tx) => {
       const [stopped] = await tx
@@ -772,7 +850,7 @@ export class RecordingsService {
       }
       return { job: stopped, back };
     });
-    if (!outcome) return;
+    if (!outcome) return false;
     const { job, back } = outcome;
     this.metrics.jobsFinished.add(1, { status });
     if (back)
@@ -783,6 +861,7 @@ export class RecordingsService {
       recordingId: job.recordingId,
       data: { status, code, message },
     });
+    return true;
   }
 
   // ---------------------------------------------------------------- settings
