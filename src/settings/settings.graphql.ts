@@ -19,10 +19,20 @@ export class DialerSettings {
   @Field({ description: 'Transcripts are written back to the CRM.' }) writebackEnabled: boolean;
 }
 
+@ObjectType({ description: 'What likho-insights does for this workspace.' })
+export class InsightsSettings {
+  @Field({
+    description:
+      "The model that writes the summaries: local, anthropic, openai:gpt-4o, openai:gpt-4o-mini, or empty for the service's own default.",
+  })
+  model: string;
+}
+
 @ObjectType()
 export class Settings {
   @Field({ description: 'Queue a job as soon as a recording is ready.' }) autoTranscribe: boolean;
   @Field(() => DialerSettings) dialer: DialerSettings;
+  @Field(() => InsightsSettings) insights: InsightsSettings;
 }
 
 @InputType()
@@ -37,8 +47,14 @@ export class DialerSettingsInput {
   @Field({ nullable: true }) writebackEnabled?: boolean;
 }
 
+@InputType()
+export class InsightsSettingsInput {
+  @Field({ nullable: true }) model?: string;
+}
+
 @InputType({ description: 'The settings to change; a field left out keeps its value.' })
 export class SettingsInput {
   @Field({ nullable: true }) autoTranscribe?: boolean;
   @Field(() => DialerSettingsInput, { nullable: true }) dialer?: DialerSettingsInput;
+  @Field(() => InsightsSettingsInput, { nullable: true }) insights?: InsightsSettingsInput;
 }

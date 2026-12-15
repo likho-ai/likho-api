@@ -635,6 +635,18 @@ type Insights {
   transcriptVersion: Int!
 }
 
+"""What likho-insights does for this workspace."""
+type InsightsSettings {
+  """
+  The model that writes the summaries: local, anthropic, openai:gpt-4o, openai:gpt-4o-mini, or empty for the service's own default.
+  """
+  model: String!
+}
+
+input InsightsSettingsInput {
+  model: String
+}
+
 """Whether insights are made at all, and by which model."""
 type InsightsStatus {
   """
@@ -1341,12 +1353,14 @@ type Settings {
   """Queue a job as soon as a recording is ready."""
   autoTranscribe: Boolean!
   dialer: DialerSettings!
+  insights: InsightsSettings!
 }
 
 """The settings to change; a field left out keeps its value."""
 input SettingsInput {
   autoTranscribe: Boolean
   dialer: DialerSettingsInput
+  insights: InsightsSettingsInput
 }
 
 """A speech model the transcription service can load."""

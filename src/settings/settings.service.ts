@@ -52,7 +52,9 @@ export class SettingsService {
       const raw =
         entry.path.length === 1
           ? (input as Record<string, unknown>)[entry.path[0]]
-          : (input.dialer as Record<string, unknown> | undefined)?.[entry.path[1]];
+          : ((input as Record<string, unknown>)[entry.path[0]] as Record<string, unknown> | undefined)?.[
+              entry.path[1]
+            ];
       if (raw === undefined || raw === null) continue;
       const value = check(key, raw);
       if (JSON.stringify(value) !== JSON.stringify(get(before, entry.path))) proposed.push({ key, value });

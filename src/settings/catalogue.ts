@@ -6,6 +6,7 @@
  * Who acts on what:
  *   auto_transcribe        likho-api: queue a job as soon as a recording is ready
  *   dialer.*               the dialer connector: its schedule, the policy, the budget, the write-back
+ *   insights.model         likho-insights: which model writes the summaries (read for every call)
  */
 import { invalid } from '../common/errors.js';
 
@@ -28,9 +29,18 @@ export interface DialerSettings {
   writebackEnabled: boolean;
 }
 
+/** The models a workspace may pick for its call summaries. '' = whatever likho-insights is set up with. */
+export const INSIGHTS_MODELS = ['', 'local', 'anthropic', 'openai:gpt-4o', 'openai:gpt-4o-mini'] as const;
+
+export interface InsightsSettings {
+  /** One of INSIGHTS_MODELS. */
+  model: string;
+}
+
 export interface WorkspaceSettings {
   autoTranscribe: boolean;
   dialer: DialerSettings;
+  insights: InsightsSettings;
 }
 
 export const DEFAULTS: WorkspaceSettings = {
@@ -45,17 +55,22 @@ export const DEFAULTS: WorkspaceSettings = {
     phoneDigits: 4,
     writebackEnabled: false,
   },
+  insights: { model: '' },
 };
 
 type Leaf =
   | { kind: 'boolean' }
   | { kind: 'integer'; min: number; max: number }
-  | { kind: 'strings'; maxItems: number; maxLength: number };
+  | { kind: 'strings'; maxItems: number; maxLength: number }
+  | { kind: 'choice'; options: readonly string[] };
 
 /** Key in the table → where it sits in the settings object, and what it may hold. */
 export const CATALOGUE: Record<
   string,
-  { path: [keyof WorkspaceSettings] | ['dialer', keyof DialerSettings]; leaf: Leaf }
+  {
+    path: [keyof WorkspaceSettings] | ['dialer', keyof DialerSettings] | ['insights', keyof InsightsSettings];
+    leaf: Leaf;
+  }
 > = {
   auto_transcribe: { path: ['autoTranscribe'], leaf: { kind: 'boolean' } },
   'dialer.schedule_enabled': { path: ['dialer', 'scheduleEnabled'], leaf: { kind: 'boolean' } },
@@ -75,13 +90,15 @@ export const CATALOGUE: Record<
   },
   'dialer.phone_digits': { path: ['dialer', 'phoneDigits'], leaf: { kind: 'integer', min: 0, max: 10 } },
   'dialer.writeback_enabled': { path: ['dialer', 'writebackEnabled'], leaf: { kind: 'boolean' } },
+  'insights.model': { path: ['insights', 'model'], leaf: { kind: 'choice', options: INSIGHTS_MODELS } },
 };
 
 export const KEYS = Object.keys(CATALOGUE);
 
 /** Reads a value at a path of the settings object. */
 export function get(settings: WorkspaceSettings, path: (typeof CATALOGUE)[string]['path']): unknown {
-  return path.length === 1 ? settings[path[0]] : settings.dialer[path[1]];
+  if (path.length === 1) return settings[path[0]];
+  return (settings[path[0]] as unknown as Record<string, unknown>)[path[1]];
 }
 
 /** Writes a value at a path of the settings object. */
@@ -91,7 +108,7 @@ export function set(
   value: unknown,
 ): void {
   if (path.length === 1) (settings as unknown as Record<string, unknown>)[path[0]] = value;
-  else (settings.dialer as unknown as Record<string, unknown>)[path[1]] = value;
+  else (settings[path[0]] as unknown as Record<string, unknown>)[path[1]] = value;
 }
 
 /** Checks a stored or proposed value against the key's leaf; returns it cleaned, or throws `invalid`. */
@@ -107,6 +124,10 @@ export function check(key: string, value: unknown): unknown {
       if (typeof value !== 'number' || !Number.isInteger(value) || value < leaf.min || value > leaf.max)
         throw invalid(`${key} is a whole number from ${leaf.min} to ${leaf.max}.`);
       return value;
+    case 'choice':
+      if (typeof value !== 'string' || !leaf.options.includes(value))
+        throw invalid(`${key} is one of: ${leaf.options.map((o) => o || '(default)').join(', ')}.`);
+      return value;
     case 'strings': {
       if (!Array.isArray(value) || value.some((v) => typeof v !== 'string'))
         throw invalid(`${key} is a list of names.`);
@@ -121,5 +142,9 @@ export function check(key: string, value: unknown): unknown {
 
 /** A deep copy of the defaults, to fill in. */
 export function defaults(): WorkspaceSettings {
-  return { ...DEFAULTS, dialer: { ...DEFAULTS.dialer, campaigns: [...DEFAULTS.dialer.campaigns] } };
+  return {
+    ...DEFAULTS,
+    dialer: { ...DEFAULTS.dialer, campaigns: [...DEFAULTS.dialer.campaigns] },
+    insights: { ...DEFAULTS.insights },
+  };
 }
