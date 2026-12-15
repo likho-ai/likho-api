@@ -1826,6 +1826,21 @@ describe.skipIf(!stackUp)('likho-api', () => {
         `mutation { updateSettings(input: { dialer: { scheduleEnabled: false, campaigns: [], dailyLimit: 200 } }) { autoTranscribe } }`,
       );
     });
+
+    it('lets an admin pick the model that writes the summaries, and only from the list', async () => {
+      const first = await admin.ok(`{ settings { insights { model } } }`);
+      expect(first.settings.insights.model).toBe('');
+      const { updateSettings } = await admin.ok(
+        `mutation { updateSettings(input: { insights: { model: "openai:gpt-4o" } }) { insights { model } } }`,
+      );
+      expect(updateSettings.insights.model).toBe('openai:gpt-4o');
+      expect(
+        await admin.fails(
+          `mutation { updateSettings(input: { insights: { model: "not-a-model" } }) { autoTranscribe } }`,
+        ),
+      ).toBe('invalid');
+      await admin.ok(`mutation { updateSettings(input: { insights: { model: "" } }) { autoTranscribe } }`);
+    });
   });
 
   describe('the dialer’s calls', () => {
