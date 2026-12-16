@@ -5,6 +5,7 @@ import { CurrentUser, MinRole } from '../auth/auth.guard.js';
 import type { Principal } from '../auth/auth.service.js';
 import { Transcript, transcriptFromPb } from '../transcripts/transcripts.graphql.js';
 import { invalid } from '../common/errors.js';
+import { browserLink } from '../common/links.js';
 import {
   Attribute,
   AttributeInput,
@@ -151,17 +152,21 @@ export class RecordingsResolver {
 
   @ResolveField(() => String, {
     nullable: true,
-    description: 'A short-lived link to the audio a browser plays.',
+    description:
+      'A short-lived link to the audio a browser plays. It is a path (/media/...) that follows the address the page was opened at.',
   })
   async playbackUrl(@Parent() recording: RecordingRow): Promise<string | null> {
     if (!['ready', 'queued', 'transcribing', 'done'].includes(recording.status)) return null;
-    return this.service.downloadUrl(recording, 'audio');
+    return browserLink(await this.service.downloadUrl(recording, 'audio'));
   }
 
-  @ResolveField(() => String, { nullable: true, description: 'A short-lived link to the waveform (JSON).' })
+  @ResolveField(() => String, {
+    nullable: true,
+    description: 'A short-lived link to the waveform (JSON), a path like playbackUrl.',
+  })
   async peaksUrl(@Parent() recording: RecordingRow): Promise<string | null> {
     if (!['ready', 'queued', 'transcribing', 'done'].includes(recording.status)) return null;
-    return this.service.downloadUrl(recording, 'peaks');
+    return browserLink(await this.service.downloadUrl(recording, 'peaks'));
   }
 
   @ResolveField(() => [Attribute], { description: 'Facts about the call from where it came.' })

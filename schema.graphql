@@ -1111,10 +1111,12 @@ type Recording {
   mediaId: String!
   originalName: String!
 
-  """A short-lived link to the waveform (JSON)."""
+  """A short-lived link to the waveform (JSON), a path like playbackUrl."""
   peaksUrl: String
 
-  """A short-lived link to the audio a browser plays."""
+  """
+  A short-lived link to the audio a browser plays. It is a path (/media/...) that follows the address the page was opened at.
+  """
   playbackUrl: String
   sampleRate: Int!
   sha256: String!
